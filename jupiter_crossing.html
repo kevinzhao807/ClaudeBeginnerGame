@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Jupiter Crossing</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #030a1a; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; font-family: monospace; }
+  #jc-hud { display: flex; justify-content: space-between; width: 660px; max-width: 100%; padding: 6px 4px; }
+  #jc-hud span { font-size: 13px; color: rgba(180,200,230,0.85); }
+  #jc-hud strong { color: #c8d8f0; }
+  #jc-canvas { display: block; border-radius: 12px; cursor: none; }
+  #jc-overlay {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+    background: rgba(4,12,28,0.92); border: 0.5px solid rgba(100,140,200,0.3);
+    border-radius: 12px; padding: 2rem 2.5rem; text-align: center;
+    pointer-events: none; min-width: 280px;
+  }
+  #jc-overlay h2 { margin: 0 0 0.5rem; font-size: 20px; font-weight: 500; color: #c8d8f0; }
+  #jc-overlay p { margin: 0 0 1.25rem; font-size: 13px; color: rgba(160,190,230,0.8); line-height: 1.6; }
+  #jc-start {
+    pointer-events: all; padding: 8px 28px; border: 0.5px solid rgba(100,160,255,0.5);
+    border-radius: 8px; background: transparent; color: #9bbce8;
+    font-size: 14px; cursor: pointer; font-family: monospace;
+  }
+  #jc-start:hover { background: rgba(55,138,221,0.15); }
+</style>
+</head>
+<body>
+
+<div id="jc-hud">
+  <span>Progress: <strong id="h-prog">0%</strong></span>
+  <span>Time: <strong id="h-time">0.0s</strong></span>
+  <span>Best: <strong id="h-best">—</strong></span>
+</div>
+<div style="position:relative;">
+  <canvas id="jc-canvas" width="660" height="480"></canvas>
+  <div id="jc-overlay">
+    <h2 id="ov-title">Jupiter Crossing</h2>
+    <p id="ov-msg">Navigate your ship from the left edge<br>to the right edge past orbiting asteroids.<br><br>A <strong style="color:#5DCAA5">3-second shield</strong> protects you at the start.</p>
+    <button id="jc-start" onclick="startGame()">Begin mission</button>
+  </div>
+</div>
+
+<script>
+const C = document.getElementById('jc-canvas');
+const ctx = C.getContext('2d');
+const W = 660, H = 480;
+const JX = W / 2, JY = H / 2;
+const JR = 88;
+const SHIP_R = 6;
+const INVINCIBLE_DURATION = 3;
+
+let mouse = { x: 30, y: H / 2 };
+let gameState = 'idle';
+let startTime = 0, elapsed = 0, bestTime = null;
+let animId = null, lastTs = 0;
+let particles = [];
+let thrustTrail = [];
+let invincibleTime = 0;
+
+C.addEventListener('mousemove', e => {
+  const r = C.getBoundingClientRect();
+  mouse.x = e.clientX - r.left;
+  mouse.y = e.clientY - r.top;
+});
+
+const STARS = [];
+for (let i = 0; i < 220; i++) {
+  STARS.push({ x: Math.random()*W, y: Math.random()*H, r: Math.random()*1.4+0.2, b: Math.random()*0.7+0.3 });
+}
+
+const NEBULAE = [
+  { x: 80,  y: 60,  rx: 120, ry: 55, c: 'rgba(40,20,80,0.18)' },
+  { x: 560, y: 380, rx: 100, ry: 60, c: 'rgba(20,40,80,0.15)' },
+  { x: 160, y: 360, rx: 90,  ry: 45, c: 'rgba(60,20,50,0.13)' },
+  { x: 540, y: 80,  rx: 110, ry: 50, c: 'rgba(20,55,70,0.14)' },
+];
+
+const ASTEROIDS = [];
+const ORBITS = [
+  { r: 145, count: 7,  speed:  0.22, phase: 0,   sizes: [8,10,7,11,9,8,10] },
+  { r: 185, count: 9,  speed: -0.16, phase: 0.5, sizes: [12,9,14,10,12,8,11,13,9] },
+  { r: 228, count: 11, speed:  0.11, phase: 1.1, sizes: [10,13,9,15,11,10,14,9,12,11,10] },
+];
+
+ORBITS.forEach(orb => {
+  for (let i = 0; i < orb.count; i++) {
+    const angle = (i / orb.count) * Math.PI * 2 + orb.phase;
+    const sz = orb.sizes[i];
+    const verts = [];
+    const pts = 7 + Math.floor(Math.random() * 4);
+    for (let j = 0; j < pts; j++) {
+      verts.push({ a: (j / pts) * Math.PI * 2, r: sz * (0.6 + Math.random() * 0.4) });
+    }
+    ASTEROIDS.push({ orbitR: orb.r, speed: orb.speed, angle, verts, sz, rot: Math.random()*Math.PI*2, rotSpd: (Math.random()-0.5)*1.2 });
+  }
+});
+
+function drawSpace() {
+  ctx.fillStyle = '#030a1a';
+  ctx.fillRect(0, 0, W, H);
+  NEBULAE.forEach(n => {
+    ctx.save();
+    ctx.translate(n.x, n.y);
+    ctx.scale(1, n.ry / n.rx);
+    ctx.beginPath();
+    ctx.arc(0, 0, n.rx, 0, Math.PI * 2);
+    ctx.fillStyle = n.c;
+    ctx.fill();
+    ctx.restore();
+  });
+  STARS.forEach(s => {
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(200,220,255,${s.b})`;
+    ctx.fill();
+  });
+}
+
+function drawJupiter(t) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(JX, JY, JR + 1, 0, Math.PI * 2);
+  ctx.fillStyle = '#1a0a04';
+  ctx.fill();
+  const colors = ['#c8874a','#d4956c','#b87040','#e0a870','#c07848','#d49060','#a86030'];
+  const bands = 14;
+  const scroll = t * 0.004;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(JX, JY, JR, 0, Math.PI * 2);
+  ctx.clip();
+  for (let i = 0; i < bands; i++) {
+    const y = JY - JR + (i / bands) * JR * 2;
+    const halfW = Math.sqrt(Math.max(0, JR * JR - (y - JY) * (y - JY)));
+    ctx.fillStyle = colors[i % colors.length];
+    ctx.fillRect(JX - halfW, y, halfW * 2, JR * 2 / bands + 1);
+  }
+  ctx.beginPath();
+  ctx.ellipse(JX - 18 + Math.sin(scroll) * 4, JY + 14, 22, 12, -0.15, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(160,60,40,0.55)';
+  ctx.fill();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(JX, JY, JR, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(100,60,20,0.4)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawAsteroids(dt) {
+  ASTEROIDS.forEach(a => {
+    if (gameState === 'playing') {
+      a.angle += a.speed * dt;
+      a.rot += a.rotSpd * dt;
+    }
+    const ax = JX + Math.cos(a.angle) * a.orbitR;
+    const ay = JY + Math.sin(a.angle) * a.orbitR;
+    a._x = ax; a._y = ay;
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(a.rot);
+    ctx.beginPath();
+    a.verts.forEach((v, i) => {
+      const px = Math.cos(v.a) * v.r, py = Math.sin(v.a) * v.r;
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(90,85,80,0.22)';
+    ctx.strokeStyle = 'rgba(160,150,135,0.75)';
+    ctx.lineWidth = 1;
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawGoalZones() {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(55,138,221,0.35)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 5]);
+  ctx.beginPath(); ctx.moveTo(24, H/2-28); ctx.lineTo(24, H/2+28); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(W-24, H/2-28); ctx.lineTo(W-24, H/2+28); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.font = '11px monospace';
+  ctx.fillStyle = 'rgba(55,138,221,0.55)';
+  ctx.textAlign = 'center';
+  ctx.fillText('START', 24, H/2-36);
+  ctx.fillText('FINISH', W-24, H/2-36);
+  ctx.restore();
+}
+
+function drawProgressBar() {
+  const prog = (gameState === 'playing' || gameState === 'won')
+    ? Math.min((mouse.x - 24) / (W - 48), 1) : 0;
+  const bw = 180, bh = 6, bx = W/2 - bw/2, by = H - 22;
+  ctx.fillStyle = 'rgba(30,50,80,0.6)';
+  ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 3); ctx.fill();
+  ctx.fillStyle = prog >= 1 ? '#5DCAA5' : '#378ADD';
+  ctx.beginPath(); ctx.roundRect(bx, by, bw * prog, bh, 3); ctx.fill();
+}
+
+function drawShield(x, y, invLeft) {
+  const alpha = Math.min(invLeft / INVINCIBLE_DURATION, 1);
+  const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.008);
+  const shieldR = SHIP_R + 9 + pulse * 3;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, shieldR, 0, Math.PI * 2);
+  ctx.strokeStyle = `rgba(93,202,165,${alpha * (0.5 + pulse * 0.4)})`;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, shieldR - 3, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(93,202,165,${alpha * 0.08})`;
+  ctx.fill();
+  ctx.restore();
+  const secsLeft = Math.ceil(invLeft);
+  if (secsLeft > 0) {
+    ctx.save();
+    ctx.font = '500 12px monospace';
+    ctx.fillStyle = `rgba(93,202,165,${alpha})`;
+    ctx.textAlign = 'center';
+    ctx.fillText(secsLeft + 's', x, y - shieldR - 6);
+    ctx.restore();
+  }
+}
+
+function drawShip(x, y) {
+  ctx.save();
+  thrustTrail.push({ x, y, life: 1 });
+  thrustTrail = thrustTrail.filter(p => p.life > 0).slice(-22);
+  thrustTrail.forEach(p => {
+    p.life -= 0.07;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 2.5 * p.life, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(55,138,221,${p.life * 0.35})`;
+    ctx.fill();
+  });
+  ctx.beginPath();
+  ctx.arc(x, y, SHIP_R + 3, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(55,138,221,0.15)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, SHIP_R, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(55,138,221,0.25)';
+  ctx.strokeStyle = '#378ADD';
+  ctx.lineWidth = 1.5;
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#85B7EB';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawParticles(dt) {
+  particles = particles.filter(p => p.life > 0);
+  particles.forEach(p => {
+    p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt * 1.2;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(226,75,74,${p.life * 0.9})`;
+    ctx.fill();
+  });
+}
+
+function spawnParticles(x, y) {
+  for (let i = 0; i < 22; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 50 + Math.random() * 130;
+    particles.push({ x, y, vx: Math.cos(a)*spd, vy: Math.sin(a)*spd, life: 1, r: 2+Math.random()*3 });
+  }
+}
+
+function checkCollision() {
+  for (const a of ASTEROIDS) {
+    const dx = mouse.x - a._x, dy = mouse.y - a._y;
+    if (Math.sqrt(dx*dx + dy*dy) < a.sz * 0.75 + SHIP_R) return true;
+  }
+  const dx = mouse.x - JX, dy = mouse.y - JY;
+  if (Math.sqrt(dx*dx + dy*dy) < JR + SHIP_R) return true;
+  return false;
+}
+
+function updateHUD() {
+  const prog = (gameState === 'playing' || gameState === 'won')
+    ? Math.max(0, Math.min(Math.round((mouse.x - 24) / (W - 48) * 100), 100)) : 0;
+  document.getElementById('h-prog').textContent = prog + '%';
+  document.getElementById('h-time').textContent = elapsed.toFixed(1) + 's';
+  document.getElementById('h-best').textContent = bestTime !== null ? bestTime.toFixed(1) + 's' : '—';
+}
+
+function showOverlay(title, msg, btn) {
+  document.getElementById('ov-title').textContent = title;
+  document.getElementById('ov-msg').innerHTML = msg;
+  document.getElementById('jc-start').textContent = btn;
+  document.getElementById('jc-overlay').style.display = '';
+}
+
+function loop(ts) {
+  animId = requestAnimationFrame(loop);
+  const dt = Math.min((ts - lastTs) / 1000, 0.05);
+  lastTs = ts;
+
+  drawSpace();
+  drawGoalZones();
+  drawAsteroids(dt);
+  drawJupiter(ts);
+  drawParticles(dt);
+  drawProgressBar();
+
+  if (gameState === 'playing') {
+    elapsed = (ts - startTime) / 1000;
+    invincibleTime = Math.max(0, INVINCIBLE_DURATION - elapsed);
+    updateHUD();
+
+    const isInvincible = invincibleTime > 0;
+    if (!isInvincible && checkCollision()) {
+      spawnParticles(mouse.x, mouse.y);
+      gameState = 'dead';
+      const msg = `You lasted <strong style="color:#c8d8f0">${elapsed.toFixed(1)}s</strong> before the asteroids got you.`;
+      showOverlay('Mission failed', msg, 'Try again');
+      return;
+    }
+    if (mouse.x >= W - 28) {
+      gameState = 'won';
+      if (bestTime === null || elapsed < bestTime) bestTime = elapsed;
+      const msg = `Crossed in <strong style="color:#5DCAA5">${elapsed.toFixed(1)}s</strong>!<br>${bestTime === elapsed ? 'New best time!' : 'Best: ' + bestTime.toFixed(1) + 's'}`;
+      showOverlay('Mission complete', msg, 'Fly again');
+    }
+  }
+
+  if (gameState === 'playing' || gameState === 'won' || gameState === 'dead') {
+    drawShip(mouse.x, mouse.y);
+    if (gameState === 'playing' && invincibleTime > 0) {
+      drawShield(mouse.x, mouse.y, invincibleTime);
+    }
+  }
+}
+
+function startGame() {
+  gameState = 'playing';
+  startTime = performance.now();
+  lastTs = startTime;
+  elapsed = 0;
+  invincibleTime = INVINCIBLE_DURATION;
+  particles = [];
+  thrustTrail = [];
+  mouse.x = 30;
+  mouse.y = H / 2;
+  document.getElementById('jc-overlay').style.display = 'none';
+  if (animId) cancelAnimationFrame(animId);
+  loop(performance.now());
+}
+
+loop(performance.now());
+</script>
+</body>
+</html>
